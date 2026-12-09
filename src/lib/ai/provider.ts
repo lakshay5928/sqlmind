@@ -22,14 +22,14 @@ export async function callAI(prompt: string, systemPrompt?: string): Promise<AIR
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",
-        messages: [
-          ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-          { role: "user", content: prompt },
-        ],
-        max_tokens: 2048,
-        temperature: 0.1,
-      }),
+  model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+  messages: [
+    ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
+    { role: "user", content: prompt },
+  ],
+  max_tokens: 4096,
+  temperature: 0.1,
+}),
     });
     const data = await res.json();
     if (!res.ok) {
