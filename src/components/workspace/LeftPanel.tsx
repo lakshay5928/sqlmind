@@ -6,10 +6,9 @@ import dynamic from "next/dynamic";
 const ERDiagram = dynamic(() => import("./ERDiagram"), { ssr: false });
 import SchemaBuilder from "./SchemaBuilder";
 import { toast } from "sonner";
-import { parseSQLSchema } from "@/lib/sql/schema-parser";
+import { parseSQLSchema, getRelationships, type ParsedTable } from "@/lib/sql/schema-parser";
 
 interface HistoryItem { id: string; input: string; mode: string; dialect: string; role: string; rawSql: string; healthScore: number; complexity: string; aiProvider: string; createdAt: string; notes?: string }
-interface ParsedTable { name: string; columns: Array<{ name: string; type: string; nullable: boolean; primaryKey: boolean }> }
 
 export default function LeftPanel({ schema, onSchemaChange, historyRefresh, onHistorySelect }: {
   schema: string; onSchemaChange: (s: string) => void;
@@ -40,10 +39,15 @@ export default function LeftPanel({ schema, onSchemaChange, historyRefresh, onHi
   };
 
   const applySchema = (sql: string) => {
-    onSchemaChange(sql);
     const parsed = parseSQLSchema(sql);
+    if (parsed.length === 0) {
+      toast.error("No tables found", { description: "Paste valid CREATE TABLE statements (comments and USE statements are fine)." });
+      return;
+    }
+    onSchemaChange(sql);
     setTables(parsed);
-    toast.success(`Schema loaded — ${parsed.length} tables`);
+    const rc = getRelationships(parsed);
+    toast.success(`Schema loaded — ${parsed.length} tables, ${rc.length} relationships`);
   };
 
   const handleFileUpload = async (file: File) => {
@@ -61,6 +65,8 @@ export default function LeftPanel({ schema, onSchemaChange, historyRefresh, onHi
       toast.error("Supported: .sql, .csv files");
     }
   };
+
+  const relationships = getRelationships(tables);
 
   const healthColor = (s: number) => s >= 80 ? "#10B981" : s >= 60 ? "#06B6D4" : s >= 40 ? "#F59E0B" : "#EF4444";
 
@@ -197,6 +203,7 @@ export default function LeftPanel({ schema, onSchemaChange, historyRefresh, onHi
                               <div key={c.name} className="flex items-center justify-between">
                                 <div className="flex items-center gap-1.5">
                                   {c.primaryKey && <span className="text-[8px] bg-yellow-500/20 text-yellow-400 px-1 rounded">PK</span>}
+                                  {relationships.some(r => r.fromTable === t.name && r.fromColumn === c.name) && <span className="text-[8px] bg-purple-500/20 text-purple-300 px-1 rounded">FK</span>}
                                   <span className="text-[10px] font-mono text-zinc-400">{c.name}</span>
                                 </div>
                                 <span className="text-[9px] text-zinc-600">{c.type}</span>
@@ -208,6 +215,17 @@ export default function LeftPanel({ schema, onSchemaChange, historyRefresh, onHi
                     </AnimatePresence>
                   </div>
                 ))}
+                {relationships.length > 0 && (
+                  <div className="glass rounded-lg border border-white/5 p-2 space-y-1">
+                    <p className="text-[10px] text-zinc-600 font-medium uppercase tracking-wider">Relationships ({relationships.length})</p>
+                    {relationships.map((r, i) => (
+                      <div key={i} className="text-[9px] font-mono leading-snug text-zinc-400">
+                        {r.fromTable}.<span className="text-purple-300">{r.fromColumn}</span> → {r.toTable}.<span className="text-purple-300">{r.toColumn}</span>
+                        {r.kind === "inferred" && <span className="ml-1 text-yellow-500/80">(inferred)</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="flex gap-1.5">
                   <button onClick={() => setShowERDiagram(true)}
                     className="flex-1 flex items-center justify-center gap-1.5 text-[10px] bg-purple-600/15 hover:bg-purple-600/25 text-purple-400 border border-purple-500/30 rounded-lg py-1.5 transition-all">

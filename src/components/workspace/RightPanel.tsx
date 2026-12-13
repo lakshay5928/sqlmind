@@ -1,9 +1,10 @@
 "use client";
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Brain, Zap, Shield, BarChart3, GitBranch, FileCode, AlertTriangle, CheckCircle, Copy, MessageSquare, ArrowRight, TrendingDown, TrendingUp, Layers, Info, GitCompare, Database, Wifi, WifiOff } from "lucide-react";
+import { Brain, Zap, Shield, BarChart3, GitBranch, FileCode, AlertTriangle, CheckCircle, Copy, MessageSquare, ArrowRight, TrendingDown, TrendingUp, Layers, Info, GitCompare, Database, Wifi, WifiOff, ShieldAlert, FileText, Download } from "lucide-react";
 import { toast } from "sonner";
-import ReactMarkdown from "react-markdown";
+import Markdown from "./Markdown";
+import { buildReportHTML, buildMarkdownReport } from "@/lib/report";
 import type { QueryResult } from "@/app/workspace/page";
 import SQLDiff from "./SQLDiff";
 
@@ -45,7 +46,7 @@ function Skeleton() {
   );
 }
 
-export default function RightPanel({ result, loading, schema }: { result: QueryResult | null; loading: boolean; schema: string }) {
+export default function RightPanel({ result, loading, schema , role = "end_user" }: { result: QueryResult | null; loading: boolean; schema: string ; role?: string }) {
   const [tab, setTab] = useState("overview");
   const [chatMessages, setChatMessages] = useState<Array<{ role: "user" | "ai"; content: string }>>([]);
   const [chatInput, setChatInput] = useState("");
@@ -69,7 +70,7 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
     try {
       const r = await fetch("/api/ai-chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: msg, currentSQL: result?.rawSQL, schema, history: chatMessages.map(m => ({ role: m.role === "ai" ? "assistant" : "user", content: m.content })) }) });
       const d = await r.json();
-      setChatMessages(m => [...m, { role: "ai", content: d.response }]);
+      setChatMessages(m => [...m, { role: "ai", content: d.response || d.message || d.error || "No answer came back from the AI. Please try again." }]);
     } catch { setChatMessages(m => [...m, { role: "ai", content: "Error connecting to AI." }]); }
     finally { setChatLoading(false); }
   };
@@ -79,9 +80,24 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
     if (exportFormat === "sql") return result.optimizedSQL || result.rawSQL;
     if (exportFormat === "express") return result.restAPI?.express || "";
     if (exportFormat === "fastapi") return result.restAPI?.fastapi || "";
-    if (exportFormat === "json") return JSON.stringify({ raw: result.rawSQL, optimized: result.optimizedSQL, health: result.health, warnings: result.warnings, indexes: result.indexes }, null, 2);
-    if (exportFormat === "markdown") return `# SQL Query Report\n\n## Raw SQL\n\`\`\`sql\n${result.rawSQL}\n\`\`\`\n\n## Health Score\n- Performance: ${result.health.performance}/100\n- Security: ${result.health.security}/100\n- Readability: ${result.health.readability}/100\n- Optimization: ${result.health.optimization}/100\n\n## Explanation\n${result.explanation}\n\n## Warnings\n${result.warnings.map(w => `- **${w.severity.toUpperCase()}**: ${w.message}`).join("\n")}\n\n## Index Suggestions\n${result.indexes.map(i => `- \`${i.sql}\` — ${i.reason}`).join("\n")}`;
+    if (exportFormat === "json") return JSON.stringify({ request: result.request, verdict: result.verdict, notices: result.notices, rawSQL: result.rawSQL, optimizedSQL: result.optimizedSQL, sensitivity: result.sensitivity, health: result.health, complexity: result.complexity, warnings: result.warnings, indexes: result.indexes, explanation: result.englishExplanation, hindiExplanation: result.hindiExplanation, analyzedBy: { provider: result.aiProvider, model: result.aiModel } }, null, 2);
+    if (exportFormat === "markdown") return buildMarkdownReport(result);
     return "";
+  };
+
+  const openReport = () => {
+    if (!result) return;
+    const w = window.open("", "_blank");
+    if (!w) { toast.error("Popup blocked", { description: "Allow popups for this site, or use 'Download .html' instead." }); return; }
+    w.document.open(); w.document.write(buildReportHTML(result)); w.document.close();
+  };
+
+  const downloadReport = () => {
+    if (!result) return;
+    const blob = new Blob([buildReportHTML(result)], { type: "text/html" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = "sqlmind-report.html"; a.click();
+    URL.revokeObjectURL(url); toast.success("Report downloaded");
   };
 
   const downloadExport = () => {
@@ -138,18 +154,55 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
               {/* OVERVIEW TAB */}
               {tab === "overview" && (
                 <>
-                  {/* Production badge */}
-                  <div className={`flex items-center gap-2 rounded-xl p-3 border ${result.productionReady ? "bg-green-500/5 border-green-500/20" : "bg-red-500/5 border-red-500/20"}`}>
-                    {result.productionReady ? <CheckCircle size={14} className="text-green-400" /> : <AlertTriangle size={14} className="text-red-400" />}
-                    <div>
-                      <div className={`text-xs font-semibold ${result.productionReady ? "text-green-400" : "text-red-400"}`}>
-                        {result.productionReady ? "Production Ready" : "Needs Review"}
+                  {/* Verdict */}
+                  {(() => {
+                    const st = result.verdict.status;
+                    const cls = st === "ready" ? "bg-green-500/5 border-green-500/20" : st === "check" ? "bg-yellow-500/5 border-yellow-500/25" : "bg-red-500/5 border-red-500/30";
+                    const txt = st === "ready" ? "text-green-400" : st === "check" ? "text-yellow-400" : "text-red-400";
+                    return (
+                      <div className={`flex items-start gap-2 rounded-xl p-3 border ${cls}`}>
+                        {st === "ready" ? <CheckCircle size={14} className={`${txt} mt-0.5`} /> : st === "check" ? <AlertTriangle size={14} className={`${txt} mt-0.5`} /> : <ShieldAlert size={14} className={`${txt} mt-0.5`} />}
+                        <div className="min-w-0">
+                          <div className={`text-xs font-semibold ${txt}`}>{result.verdict.label}</div>
+                          {result.verdict.reasons.slice(0, 3).map((r, i) => <div key={i} className="text-[10px] text-zinc-500 mt-0.5 leading-snug">• {r}</div>)}
+                        </div>
                       </div>
-                      {!result.productionReady && result.productionIssues.length > 0 && (
-                        <div className="text-[10px] text-zinc-600 mt-0.5">{result.productionIssues[0]}</div>
-                      )}
+                    );
+                  })()}
+
+                  {/* Notices (no schema, rule-based fallback, schema checks ...) */}
+                  {result.notices.length > 0 && (
+                    <div className="space-y-1.5">
+                      {result.notices.map((n, i) => (
+                        <div key={i} className={`rounded-lg border px-2.5 py-2 ${n.type === "danger" ? "bg-red-500/8 border-red-500/25" : n.type === "warning" ? "bg-yellow-500/8 border-yellow-500/25" : "bg-blue-500/5 border-blue-500/15"}`}>
+                          <div className={`text-[11px] font-semibold ${n.type === "danger" ? "text-red-300" : n.type === "warning" ? "text-yellow-300" : "text-blue-300"}`}>{n.title}</div>
+                          <div className="text-[10px] text-zinc-400 leading-relaxed mt-0.5">{n.message}</div>
+                        </div>
+                      ))}
                     </div>
-                  </div>
+                  )}
+
+                  {/* Safety review for DELETE / UPDATE / DROP ... */}
+                  {result.sensitivity.level !== "none" && (
+                    <div className="rounded-xl border border-red-500/20 bg-red-500/[0.04] p-3 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="text-xs font-semibold text-red-300 flex items-center gap-1.5"><ShieldAlert size={12} /> Safety review</div>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-red-500/15 text-red-300 uppercase">{result.sensitivity.level} · {result.sensitivity.operations.join(", ")}</span>
+                      </div>
+                      {result.sensitivity.previewSQL && (
+                        <div>
+                          <div className="text-[10px] text-zinc-500 mb-1">Run this SELECT first to see exactly which rows would be affected:</div>
+                          <div className="bg-black/40 border border-white/5 rounded-lg overflow-hidden">
+                            <div className="flex justify-end px-2 pt-1"><button onClick={() => copy(result.sensitivity.previewSQL!)} className="text-zinc-600 hover:text-zinc-300"><Copy size={10} /></button></div>
+                            <pre className="px-3 pb-2 text-[10px] font-mono text-cyan-300 whitespace-pre-wrap">{result.sensitivity.previewSQL}</pre>
+                          </div>
+                        </div>
+                      )}
+                      <ul className="space-y-1">
+                        {result.sensitivity.checklist.map((c, i) => <li key={i} className="flex gap-1.5 text-[10px] text-zinc-400 leading-snug"><span className="text-red-400">☐</span>{c}</li>)}
+                      </ul>
+                    </div>
+                  )}
 
                   {/* Health gauges */}
                   <div>
@@ -202,7 +255,7 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
                   {/* AI Provider */}
                   <div className="text-center">
                     <span className={`text-[10px] px-2 py-1 rounded-full font-mono ${result.aiProvider === "groq" ? "bg-purple-500/10 text-purple-400" : result.aiProvider === "ollama" ? "bg-green-500/10 text-green-400" : "bg-zinc-800 text-zinc-600"}`}>
-                      Analyzed by: {result.aiProvider}
+                      Analyzed by: {result.aiProvider}{result.aiModel ? ` · ${result.aiModel}` : ""}
                     </span>
                   </div>
                 </>
@@ -211,7 +264,7 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
               {/* PLAYGROUND TAB */}
               {tab === "playground" && (
                 <>
-                  <div className="text-xs text-zinc-500 text-center mb-2">Estimated performance impact of optimization</div>
+                  <div className="text-xs text-zinc-500 text-center mb-2">Estimated impact of the optimization <span className="text-zinc-700">(heuristic estimate, not a real measurement — use Live EXPLAIN for actual numbers)</span></div>
                   <div className="grid grid-cols-3 gap-3">
                     {[
                       { label: "Execution Cost", before: result.playground.before.executionCost, after: result.playground.after.executionCost, unit: "" },
@@ -235,6 +288,12 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
                       );
                     })}
                   </div>
+
+                  {result.playground.improvements.length === 0 && (
+                    <div className="glass rounded-xl p-3 border border-white/5 text-[11px] text-zinc-500 leading-relaxed">
+                      No safe automatic optimization was found for this query, so before and after are the same. Apply the suggestions from the Warnings and Indexes tabs manually.
+                    </div>
+                  )}
 
                   {result.playground.improvements.length > 0 && (
                     <div className="glass rounded-xl p-3 border border-white/5">
@@ -306,16 +365,14 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
                     <div className="text-[10px] text-purple-400 font-medium mb-2 flex items-center gap-1.5">
                       🇬🇧 English Explanation
                     </div>
-                    <div className="text-xs text-zinc-300 leading-relaxed">
-                      <ReactMarkdown>{result.englishExplanation || result.explanation || "Run a query to see explanation."}</ReactMarkdown>
-                    </div>
+                    <Markdown>{result.englishExplanation || result.explanation || "Run a query to see explanation."}</Markdown>
                   </div>
 
                   {/* Hindi/Hinglish Explanation */}
                   {result.hindiExplanation && (
                     <div className="glass rounded-xl p-3 border border-cyan-500/15">
                       <div className="text-[10px] text-cyan-400 font-medium mb-1.5 flex items-center gap-1">🇮🇳 Hindi / Hinglish Explanation</div>
-                      <p className="text-xs text-zinc-400 leading-relaxed">{result.hindiExplanation}</p>
+                      <Markdown>{result.hindiExplanation}</Markdown>
                     </div>
                   )}
                 </>
@@ -435,7 +492,7 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
                       <motion.div key={i} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
                         className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
                         <div className={`max-w-[85%] rounded-xl px-3 py-2 text-xs leading-relaxed ${m.role === "user" ? "bg-purple-600/20 border border-purple-500/30 text-zinc-200" : "glass border border-white/5 text-zinc-300"}`}>
-                          {m.role === "ai" ? <ReactMarkdown className="prose prose-invert prose-xs max-w-none text-xs">{m.content}</ReactMarkdown> : m.content}
+                          {m.role === "ai" ? <Markdown>{m.content}</Markdown> : m.content}
                         </div>
                       </motion.div>
                     ))}
@@ -503,7 +560,7 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
                             const r = await fetch("/api/live-explain-real", {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ sql: result.rawSQL, connectionUrl: liveConnUrl, dbType: liveDbType }),
+                              body: JSON.stringify({ sql: result.rawSQL, connectionUrl: liveConnUrl, dbType: liveDbType, role }),
                             });
                             const d = await r.json();
                             if (!r.ok) throw new Error(d.error);
@@ -581,10 +638,14 @@ export default function RightPanel({ result, loading, schema }: { result: QueryR
                     className="w-full bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-purple-300 rounded-xl py-2.5 text-xs font-medium transition-all">
                     Download .{exportFormat === "express" ? "js" : exportFormat === "fastapi" ? "py" : exportFormat === "markdown" ? "md" : exportFormat}
                   </button>
-                  <button onClick={() => window.print()}
-                    className="w-full glass border border-white/5 hover:border-white/10 text-zinc-400 rounded-xl py-2.5 text-xs font-medium transition-all">
-                    🖨 Print / Save as PDF
-                  </button>
+                  <div className="rounded-xl border border-purple-500/15 bg-purple-500/[0.04] p-3 space-y-2">
+                    <div className="text-[11px] font-semibold text-purple-300 flex items-center gap-1.5"><FileText size={11} /> Analysis Report (PDF / HTML)</div>
+                    <p className="text-[10px] text-zinc-500 leading-relaxed">Only the analysis report: SQL, verdict, safety review, health score, warnings, indexes and the English + Hinglish explanations. The app UI is not included.</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button onClick={openReport} className="flex items-center justify-center gap-1.5 bg-purple-600/25 hover:bg-purple-600/35 border border-purple-500/30 text-purple-200 rounded-lg py-2 text-[11px] font-medium transition-all"><FileText size={11} /> Open &amp; Print / PDF</button>
+                      <button onClick={downloadReport} className="flex items-center justify-center gap-1.5 glass border border-white/10 hover:border-white/20 text-zinc-300 rounded-lg py-2 text-[11px] font-medium transition-all"><Download size={11} /> Download .html</button>
+                    </div>
+                  </div>
                 </div>
               )}
 

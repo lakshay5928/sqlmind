@@ -1,3 +1,4 @@
+import { analyzeSensitivity } from "@/lib/sql/safety";
 import { NextRequest } from "next/server";
 
 // In-memory sliding window rate limiter
@@ -96,21 +97,9 @@ export function sanitizeInput(input: string): string {
 
 // Check if SQL contains dangerous operations for the given role
 export function validateRolePermissions(sql: string, role: string): { allowed: boolean; reason?: string } {
-  const u = sql.toUpperCase().trim();
-  const hasDDL = /\b(DROP|TRUNCATE|ALTER|CREATE)\b/.test(u);
-  const hasDML = /\b(INSERT|UPDATE|DELETE)\b/.test(u);
-
-  if (role === "end_user") {
-    if (hasDDL || hasDML) {
-      return { allowed: false, reason: "End User role only allows SELECT queries." };
-    }
-  }
-  if (role === "developer") {
-    if (hasDDL) {
-      return { allowed: false, reason: "Developer role does not allow DDL operations (DROP, ALTER, CREATE, TRUNCATE)." };
-    }
-  }
-  return { allowed: true };
+  // single source of truth for role rules: see analyzeSensitivity() in lib/sql/safety.ts
+  const sens = analyzeSensitivity(sql, role);
+  return sens.blockedByRole ? { allowed: false, reason: sens.roleMessage } : { allowed: true };
 }
 
 // Credit cost estimator per query type

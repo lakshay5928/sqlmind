@@ -2,23 +2,34 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db/prisma";
 
 type QRow = { healthScore: number; dialect: string; complexity: string | null; warnings: string | null; aiProvider: string; beforeCost: number; afterCost: number; createdAt: Date };
-type QSmall = { healthScore: number; createdAt: Date; beforeCost: number; afterCost: number };
+
+export const dynamic = "force-dynamic";
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const dayTime = (d: Date) => `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 export async function GET() {
   try {
-    const [all, last30]: [QRow[], QSmall[]] = await Promise.all([
-      prisma.query.findMany({ select: { healthScore: true, dialect: true, complexity: true, warnings: true, aiProvider: true, beforeCost: true, afterCost: true, createdAt: true } }),
-      prisma.query.findMany({ where: { createdAt: { gte: new Date(Date.now() - 30 * 864e5) } }, select: { healthScore: true, createdAt: true, beforeCost: true, afterCost: true } }),
-    ]);
+    const all: QRow[] = await prisma.query.findMany({
+      orderBy: { createdAt: "asc" },
+      select: { healthScore: true, dialect: true, complexity: true, warnings: true, aiProvider: true, beforeCost: true, afterCost: true, createdAt: true },
+    });
     if (all.length === 0) return NextResponse.json({ empty: true });
+
+    // The 14-day window ends today, or on the day of the latest query if you have not used the app recently
+    // (otherwise old data would fall outside the window and the charts would look empty).
+    const latest = all[all.length - 1].createdAt;
+    const end = new Date(Math.min(Date.now(), latest.getTime()));
     const dayMap: Record<string, number> = {};
-    for (let i = 13; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 864e5).toISOString().slice(0, 10);
-      dayMap[d] = 0;
-    }
-    last30.forEach((q: QSmall) => { const d = q.createdAt.toISOString().slice(0, 10); if (dayMap[d] !== undefined) dayMap[d]++; });
+    for (let i = 13; i >= 0; i--) dayMap[dayKey(new Date(end.getTime() - i * 864e5))] = 0;
+    all.forEach((q: QRow) => { const d = dayKey(q.createdAt); if (dayMap[d] !== undefined) dayMap[d]++; });
     const queriesPerDay = Object.entries(dayMap).map(([date, count]) => ({ date, count }));
-    const healthTrend = last30.slice(-10).map((q: QSmall) => ({ date: q.createdAt.toISOString().slice(0, 10), score: q.healthScore }));
+    const rangeEnd = dayKey(end);
+    const rangeNote = rangeEnd === dayKey(new Date()) ? null : `Showing the 14 days up to ${rangeEnd} (your latest activity)`;
+
+    // health score of the most recent 20 queries, oldest -> newest
+    const healthTrend = all.slice(-20).map((q: QRow) => ({ date: dayTime(q.createdAt), score: q.healthScore }));
     const dialectMap: Record<string, number> = {};
     all.forEach((q: QRow) => { dialectMap[q.dialect] = (dialectMap[q.dialect] || 0) + 1; });
     const dialectDist = Object.entries(dialectMap).map(([name, count]) => ({ name, count }));
@@ -36,7 +47,7 @@ export async function GET() {
     all.forEach((q: QRow) => { providerMap[q.aiProvider] = (providerMap[q.aiProvider] || 0) + 1; });
     return NextResponse.json({
       total: all.length, avgHealth: Math.round(all.reduce((s: number, q: QRow) => s + q.healthScore, 0) / all.length), avgImprovement,
-      queriesPerDay, healthTrend, dialectDist, complexityDist, topWarnings,
+      queriesPerDay, healthTrend, rangeNote, dialectDist, complexityDist, topWarnings,
       providerBreakdown: Object.entries(providerMap).map(([name, count]) => ({ name, count })),
     });
   } catch (e) { return NextResponse.json({ error: String(e) }, { status: 500 }); }

@@ -8,31 +8,19 @@ import CreditDisplay from "@/components/workspace/CreditDisplay";
 import LeftPanel from "@/components/workspace/LeftPanel";
 import CenterPanel from "@/components/workspace/CenterPanel";
 import RightPanel from "@/components/workspace/RightPanel";
+import { ROLE_SUMMARY } from "@/lib/sql/safety";
+import type { QueryResult as EngineQueryResult } from "@/lib/ai/engine";
 
 export type Role = "admin" | "developer" | "end_user";
 export type Dialect = "postgresql" | "mysql" | "sqlite" | "generic";
 export type Mode = "nl" | "sql";
 
-export interface QueryResult {
-  id?: string;
-  rawSQL: string;
-  optimizedSQL: string;
-  explanation: string;
-  englishExplanation: string;
-  hindiExplanation: string;
-  creditsUsed: number;
-  health: { performance: number; security: number; readability: number; optimization: number; overall: number };
-  complexity: { score: number; rating: string; joins: number; subqueries: number; aggregations: number; nesting: number };
-  warnings: Array<{ type: string; message: string; severity: string; fix?: string }>;
-  indexes: Array<{ column: string; table: string; reason: string; confidence: number; estimatedBenefit: string; sql: string }>;
-  playground: { before: { executionCost: number; memoryMB: number; estimatedRows: number }; after: { executionCost: number; memoryMB: number; estimatedRows: number }; improvements: string[] };
-  restAPI: { express: string; fastapi: string };
-  executionPlan: Array<{ step: string; type: string; cost: number; rows: number; detail: string }>;
-  alternatives: Array<{ label: string; sql: string; tradeoff: string }>;
-  aiProvider: string;
-  productionReady: boolean;
-  productionIssues: string[];
-}
+export type QueryResult = EngineQueryResult & { id?: string };
+
+export interface InputNotice { title: string; message: string; hint?: string; code?: string }
+
+const prettyModel = (m?: string) =>
+  !m ? "AI" : m.split("/").pop()!.replace(/^gpt-oss-/i, "GPT-OSS ").replace(/^qwen/i, "Qwen").replace(/(\d)b$/i, "$1B").replace(/-/g, " ");
 
 const ROLE_COLORS: Record<Role, string> = { admin: "text-red-400 bg-red-400/10 border-red-400/30", developer: "text-cyan-400 bg-cyan-400/10 border-cyan-400/30", end_user: "text-green-400 bg-green-400/10 border-green-400/30" };
 const ROLE_LABELS: Record<Role, string> = { admin: "Admin", developer: "Developer", end_user: "End User" };
@@ -48,26 +36,42 @@ export default function WorkspacePage() {
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [rateLimit, setRateLimit] = useState({ remaining: 20, limit: 20 });
   const [creditsUsed, setCreditsUsed] = useState(0);
+  const [notice, setNotice] = useState<InputNotice | null>(null);
 
-  const handleQuery = useCallback(async (input: string, notes?: string) => {
+  const handleQuery = useCallback(async (input: string, notes?: string, modeOverride?: Mode) => {
     if (!input.trim()) return toast.error("Please enter a query or SQL statement");
     setLoading(true);
+    setNotice(null);
     try {
       const res = await fetch("/api/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input, mode, dialect, role, schema: schema || undefined, notes }),
+        body: JSON.stringify({ input, mode: modeOverride ?? mode, dialect, role, schema: schema || undefined, notes }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed");
+      if (res.status === 422 && data.code) {
+        // not a valid request (greeting, random text, wrong mode, schema mismatch, role block ...)
+        setResult(null);
+        setNotice({ title: data.error, message: data.message, hint: data.hint, code: data.code });
+        return;
+      }
+      if (res.status === 429) {
+        toast.error("Rate limit", { description: data.message });
+        return;
+      }
+      if (!res.ok) throw new Error(data.details || data.error || "Failed");
       setResult(data);
       setAiProvider(data.aiProvider);
       if (data.rateLimit) setRateLimit(data.rateLimit);
       if (data.creditsUsed !== undefined) setCreditsUsed(data.creditsUsed);
       setHistoryRefresh(n => n + 1);
-      toast.success("Query analyzed!", { description: `${data.warnings?.length || 0} issues found · Health: ${data.health?.overall}/100` });
+      const v = data.verdict?.status;
+      const desc = `${data.warnings?.length || 0} issues found · Health: ${data.health?.overall}/100`;
+      if (v === "danger" || v === "blocked") toast.warning(data.verdict.label, { description: desc });
+      else if (data.usedFallback) toast.warning("Rule-based result (AI unavailable)", { description: desc });
+      else toast.success("Query analyzed!", { description: desc });
     } catch (e: unknown) {
-      toast.error("Analysis failed", { description: String(e) });
+      toast.error("Analysis failed", { description: e instanceof Error ? e.message : String(e) });
     } finally {
       setLoading(false);
     }
@@ -99,7 +103,7 @@ export default function WorkspacePage() {
 
           {/* Dialect */}
           <div className="relative">
-            <select value={dialect} onChange={e => setDialect(e.target.value as Dialect)}
+            <select value={dialect} onChange={e => setDialect(e.target.value as Dialect)} title="Generated SQL, rule-based output and syntax checks follow this dialect"
               className="appearance-none glass border border-white/5 rounded-lg px-3 py-1 text-xs text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer pr-6 bg-transparent focus:outline-none focus:border-purple-500/50">
               <option value="postgresql">PostgreSQL</option>
               <option value="mysql">MySQL</option>
@@ -116,7 +120,7 @@ export default function WorkspacePage() {
             <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }}
               className={`flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border font-medium ${aiProvider === "groq" ? "text-purple-300 bg-purple-500/10 border-purple-500/30" : aiProvider === "ollama" ? "text-green-300 bg-green-500/10 border-green-500/30" : "text-zinc-500 bg-zinc-500/10 border-zinc-500/30"}`}>
               <Brain size={10} />
-              {aiProvider === "groq" ? "Groq · Llama 3.3" : aiProvider === "ollama" ? "Ollama Local" : "Rule Engine"}
+              {aiProvider === "groq" ? `Groq · ${prettyModel(result?.aiModel)}` : aiProvider === "ollama" ? "Ollama Local" : "Rule Engine"}
             </motion.div>
           </AnimatePresence>
 
@@ -124,7 +128,7 @@ export default function WorkspacePage() {
 
           {/* Role selector */}
           <div className="relative">
-            <select value={role} onChange={e => setRole(e.target.value as Role)}
+            <select value={role} onChange={e => setRole(e.target.value as Role)} title={ROLE_SUMMARY[role]}
               className={`appearance-none border rounded-lg px-3 py-1 text-xs font-medium cursor-pointer pr-6 bg-transparent focus:outline-none transition-all ${ROLE_COLORS[role]}`}>
               <option value="admin">Admin</option>
               <option value="developer">Developer</option>
@@ -148,18 +152,19 @@ export default function WorkspacePage() {
         {/* Left — History + Schema */}
         <div className="w-64 flex-none border-r border-white/5 overflow-y-auto">
           <LeftPanel schema={schema} onSchemaChange={setSchema} historyRefresh={historyRefresh}
-            onHistorySelect={(sql) => { setMode("sql"); handleQuery(sql); }} />
+            onHistorySelect={(sql) => { setMode("sql"); handleQuery(sql, undefined, "sql"); }} />
         </div>
 
         {/* Center — Editor */}
         <div className="flex-1 flex flex-col overflow-hidden border-r border-white/5">
           <CenterPanel mode={mode} dialect={dialect} role={role} schema={schema}
-            loading={loading} onSubmit={handleQuery} result={result} />
+            loading={loading} onSubmit={handleQuery} result={result}
+            notice={notice} onDismissNotice={() => setNotice(null)} />
         </div>
 
         {/* Right — AI Analysis */}
         <div className="w-[420px] flex-none overflow-y-auto">
-          <RightPanel result={result} loading={loading} schema={schema} />
+          <RightPanel result={result} loading={loading} schema={schema} role={role} />
         </div>
       </div>
     </div>

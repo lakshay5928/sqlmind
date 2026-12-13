@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { analyzeSensitivity, normalizeRole, stripSQL } from "@/lib/sql/safety";
 
 interface ExplainNode {
   step: string;
@@ -52,40 +53,59 @@ function parseMySQLExplain(rows: Record<string, string>[]): ExplainNode[] {
 
 export async function POST(req: NextRequest) {
   try {
-    const { sql, connectionUrl, dbType } = await req.json();
+    const { sql, connectionUrl, dbType, role: roleInput } = await req.json();
 
     if (!sql?.trim()) return NextResponse.json({ error: "SQL required" }, { status: 400 });
     if (!connectionUrl?.trim()) return NextResponse.json({ error: "Connection URL required" }, { status: 400 });
 
-    // Only allow SELECT / EXPLAIN for safety
-    if (!/^\s*(SELECT|EXPLAIN|WITH)/i.test(sql)) {
-      return NextResponse.json({ error: "Only SELECT queries can be explained for safety" }, { status: 400 });
+    // RBAC: Live EXPLAIN connects to a real database, so it is not available to the End User role.
+    const role = normalizeRole(roleInput);
+    if (role === "end_user") {
+      return NextResponse.json({ error: "Live EXPLAIN is not available for the End User role. Switch to Developer or Admin." }, { status: 403 });
     }
 
-    const explainSQL = dbType === "mysql"
-      ? `EXPLAIN FORMAT=JSON ${sql}`
-      : `EXPLAIN (ANALYZE, FORMAT TEXT, BUFFERS) ${sql}`;
+    // EXPLAIN ANALYZE really runs the query, so only a single, plain, read-only SELECT may pass.
+    const body = stripSQL(sql).trim().replace(/;+\s*$/, "");
+    const sens = analyzeSensitivity(sql, role);
+    if (!/^\(?\s*(SELECT|WITH)\b/i.test(body) || body.includes(";") || sens.level !== "none") {
+      return NextResponse.json({ error: "Only a single read-only SELECT can be explained live (no INSERT/UPDATE/DELETE, no multiple statements, no data-changing CTEs)." }, { status: 400 });
+    }
+    const cleanSQL = String(sql).trim().replace(/;+\s*$/, "");
+
+    const okUrl = dbType === "mysql" ? /^mysql:\/\//i.test(connectionUrl) : /^postgres(ql)?:\/\//i.test(connectionUrl);
+    if (!okUrl) return NextResponse.json({ error: `Connection URL must start with ${dbType === "mysql" ? "mysql://" : "postgresql://"}` }, { status: 400 });
 
     if (dbType === "postgresql") {
       const { Client } = await import("pg");
       const client = new Client({ connectionString: connectionUrl, connectionTimeoutMillis: 5000 });
       await client.connect();
       try {
-        const result = await client.query(explainSQL);
+        // read-only transaction + timeout: even if something slipped through, the database itself refuses writes
+        await client.query("BEGIN READ ONLY");
+        await client.query("SET LOCAL statement_timeout = 10000");
+        const result = await client.query(`EXPLAIN (ANALYZE, FORMAT TEXT, BUFFERS) ${cleanSQL}`);
         const raw = result.rows.map((r: Record<string, string>) => Object.values(r)[0]).join("\n");
         const nodes = parsePostgresExplain(raw);
         return NextResponse.json({ nodes, raw, provider: "postgresql", live: true });
-      } finally { await client.end(); }
+      } finally {
+        await client.query("ROLLBACK").catch(() => {});
+        await client.end();
+      }
     }
 
     if (dbType === "mysql") {
       const mysql = await import("mysql2/promise");
       const conn = await mysql.createConnection(connectionUrl);
       try {
-        const [rows] = await conn.query(explainSQL) as [Record<string, string>[], unknown];
+        await conn.query("SET SESSION TRANSACTION READ ONLY");
+        await conn.query("START TRANSACTION");
+        const [rows] = await conn.query(`EXPLAIN FORMAT=JSON ${cleanSQL}`) as [Record<string, string>[], unknown];
         const nodes = parseMySQLExplain(Array.isArray(rows) ? rows : []);
         return NextResponse.json({ nodes, raw: JSON.stringify(rows, null, 2), provider: "mysql", live: true });
-      } finally { await conn.end(); }
+      } finally {
+        await conn.query("ROLLBACK").catch(() => {});
+        await conn.end();
+      }
     }
 
     return NextResponse.json({ error: "Unsupported DB type. Use postgresql or mysql." }, { status: 400 });

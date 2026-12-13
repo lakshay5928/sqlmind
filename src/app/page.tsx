@@ -18,7 +18,7 @@ const FEATURES = [
   { icon: Shield, title: "Production Audit", desc: "AI reviews your query for production readiness. Catches missing WHERE clauses, unindexed joins, SQL injection risks.", color: "from-yellow-500 to-amber-600", tag: "Safety" },
   { icon: Layers, title: "Role-Based Generation", desc: "Admin, Developer, End User modes. Query generation respects permissions — end users only get SELECT.", color: "from-indigo-500 to-purple-600", tag: "RBAC" },
   { icon: FileCode, title: "REST API Export", desc: "Convert any SQL query to Express.js or FastAPI route. One click from query to backend endpoint.", color: "from-teal-500 to-cyan-600", tag: "Export" },
-  { icon: Terminal, title: "Groq + Ollama Hybrid", desc: "Uses Groq (Llama 3.3 70B) as primary AI. Falls back to local Ollama or deterministic rules — always works.", color: "from-slate-500 to-zinc-600", tag: "Free" },
+  { icon: Terminal, title: "Groq + Ollama Hybrid", desc: "Uses Groq (GPT-OSS 120B by default, configurable via GROQ_MODEL) as primary AI. Falls back to local Ollama or deterministic rules — always works.", color: "from-slate-500 to-zinc-600", tag: "Free" },
 ];
 
 const STATS = [

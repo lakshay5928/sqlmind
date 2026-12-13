@@ -9,6 +9,7 @@ interface Analytics {
   empty?: boolean; total: number; avgHealth: number; avgImprovement: number;
   queriesPerDay: Array<{ date: string; count: number }>;
   healthTrend: Array<{ date: string; score: number }>;
+  rangeNote?: string | null;
   dialectDist: Array<{ name: string; count: number }>;
   complexityDist: Array<{ rating: string; count: number }>;
   topWarnings: Array<{ type: string; count: number }>;
@@ -103,11 +104,12 @@ export default function DashboardPage() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
               {/* Queries per day */}
               <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="glass rounded-2xl p-5 border border-white/5">
-                <h3 className="text-sm font-semibold text-zinc-300 mb-4">Queries per Day (14d)</h3>
+                <h3 className="text-sm font-semibold text-zinc-300 mb-1">Queries per Day (14d)</h3>
+                <p className="text-[10px] text-zinc-600 mb-3 h-3">{data?.rangeNote || ""}</p>
                 <ResponsiveContainer width="100%" height={160}>
                   <BarChart data={data?.queriesPerDay || []}>
                     <XAxis dataKey="date" tick={{ fontSize: 9, fill: "#52525B" }} tickFormatter={d => d.slice(5)} />
-                    <YAxis tick={{ fontSize: 9, fill: "#52525B" }} />
+                    <YAxis tick={{ fontSize: 9, fill: "#52525B" }} allowDecimals={false} />
                     <Tooltip content={<CUSTOM_TOOLTIP />} />
                     <Bar dataKey="count" fill="#7C3AED" radius={[4, 4, 0, 0]} />
                   </BarChart>
@@ -116,10 +118,11 @@ export default function DashboardPage() {
 
               {/* Health trend */}
               <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }} className="glass rounded-2xl p-5 border border-white/5">
-                <h3 className="text-sm font-semibold text-zinc-300 mb-4">Health Score Trend</h3>
+                <h3 className="text-sm font-semibold text-zinc-300 mb-1">Health Score Trend</h3>
+                <p className="text-[10px] text-zinc-600 mb-3 h-3">Last {data?.healthTrend?.length || 0} queries (oldest → newest)</p>
                 <ResponsiveContainer width="100%" height={160}>
                   <LineChart data={data?.healthTrend || []}>
-                    <XAxis dataKey="date" tick={{ fontSize: 9, fill: "#52525B" }} tickFormatter={d => d.slice(5)} />
+                    <XAxis dataKey="date" tick={{ fontSize: 9, fill: "#52525B" }} minTickGap={24} />
                     <YAxis domain={[0, 100]} tick={{ fontSize: 9, fill: "#52525B" }} />
                     <Tooltip content={<CUSTOM_TOOLTIP />} />
                     <Line type="monotone" dataKey="score" stroke="#10B981" strokeWidth={2} dot={{ r: 3, fill: "#10B981" }} />

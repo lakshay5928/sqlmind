@@ -1,13 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
-import { processQuery } from "@/lib/ai/engine";
+import { processQuery, precheckInput, InvalidInputError } from "@/lib/ai/engine";
 import { prisma } from "@/lib/db/prisma";
 import { checkRateLimit, getSessionId } from "@/lib/security/rateLimit";
 
 export async function POST(req: NextRequest) {
   try {
-    const sessionId = await getSessionId(req);
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+    }
+    const { input, mode, dialect, role, schema, notes } = body;
+    const queryMode: "nl" | "sql" = mode === "sql" ? "sql" : "nl";
 
-    // Rate limit check
+    // Validate first: greetings / random text / wrong mode never use a rate-limit slot or an AI call.
+    precheckInput(String(input ?? ""), queryMode);
+
+    const sessionId = await getSessionId(req);
     const rl = await checkRateLimit(sessionId);
     if (!rl.allowed) {
       return NextResponse.json({
@@ -19,16 +27,9 @@ export async function POST(req: NextRequest) {
       }, { status: 429 });
     }
 
-    const body = await req.json().catch(() => null);
-    if (!body || typeof body !== "object") {
-      return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
-    }
-    const { input, mode, dialect, role, schema, notes } = body;
-    if (!input?.trim()) return NextResponse.json({ error: "Input required" }, { status: 400 });
-
     const result = await processQuery(
       String(input),
-      (mode === "sql" ? "sql" : "nl") as "nl" | "sql",
+      queryMode,
       dialect || "postgresql",
       role || "developer",
       schema || undefined
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest) {
       const saved = await prisma.query.create({
         data: {
           input: String(input),
-          mode: mode || "nl",
+          mode: queryMode,
           dialect: dialect || "postgresql",
           role: role || "developer",
           rawSql: result.rawSQL || "",
@@ -75,6 +76,10 @@ export async function POST(req: NextRequest) {
       rateLimit: { remaining: rl.remaining, limit: rl.limit, resetIn: rl.retryAfterSeconds },
     });
   } catch (err: unknown) {
+    if (err instanceof InvalidInputError) {
+      // Not a server error: the input just isn't a valid request. Show a friendly message in the UI.
+      return NextResponse.json({ error: err.title, code: err.code, message: err.message, hint: err.hint }, { status: 422 });
+    }
     const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "Unknown error";
     process.stderr.write("Query API error: " + msg + "\n");
     return NextResponse.json({ error: "Query processing failed", details: msg }, { status: 500 });

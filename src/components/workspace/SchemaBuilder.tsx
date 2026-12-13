@@ -32,7 +32,7 @@ export default function SchemaBuilder({ onApply }: SchemaBuilderProps) {
   const generateSQL = () => {
     return tables.map(t => {
       const cols = t.columns.filter(c => c.name).map(c =>
-        `  ${c.name} ${c.type}${c.primaryKey ? " PRIMARY KEY" : ""}${!c.nullable ? " NOT NULL" : ""}${c.foreignKey ? ` REFERENCES ${c.foreignKey}(id)` : ""}`
+        `  ${c.name} ${c.type}${c.primaryKey ? " PRIMARY KEY" : ""}${!c.nullable ? " NOT NULL" : ""}${c.foreignKey ? ` REFERENCES ${c.foreignKey.includes(".") ? c.foreignKey.split(".")[0] + "(" + c.foreignKey.split(".")[1] + ")" : c.foreignKey + "(id)"}` : ""}`
       ).join(",\n");
       return `CREATE TABLE ${t.name || "unnamed"} (\n${cols}\n);`;
     }).join("\n\n");
@@ -99,7 +99,7 @@ export default function SchemaBuilder({ onApply }: SchemaBuilderProps) {
                         {/* FK */}
                         <input value={col.foreignKey} onChange={e => updateCol(table.id, ci, "foreignKey", e.target.value)}
                           className="col-span-3 bg-black/30 border border-white/5 rounded px-1.5 py-1 text-[10px] font-mono text-purple-300 focus:outline-none focus:border-purple-500/40 placeholder:text-zinc-700"
-                          placeholder="ref_table" />
+                          placeholder="ref_table or table.col" />
                         {/* Delete */}
                         <button onClick={() => removeCol(table.id, ci)} disabled={table.columns.length <= 1}
                           className="col-span-1 text-zinc-700 hover:text-red-400 transition-colors disabled:opacity-20 flex items-center justify-center">
